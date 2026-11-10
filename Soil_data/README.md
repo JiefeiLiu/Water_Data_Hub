@@ -15,7 +15,7 @@ to the public data by a single key.
 
 | # | Step | Script | Reads | Writes |
 |---|------|--------|-------|--------|
-| 1 | **Download** SSURGO zips by state/county | `download_public_data_ssurgo.py` | `public_data/metadata/report207appendixA_all_tables.csv` | `public_data_ssurgo_zips/`, `metadata/public_data_ssurgo_manifest.csv` |
+| 1 | **Download** SSURGO zips by state/county | `download_public_data_ssurgo.py` | `public_data/metadata/report207appendixA_all_tables_labeled_acc.csv` | `public_data_ssurgo_zips/`, `metadata/public_data_ssurgo_manifest.csv` |
 | 2 | **Match** each facility to its soil polygon | `match_public_data_soil_locations.py` | `public_data/metadata/..._labeled_acc.csv` + `public_data_ssurgo_zips/` | `public_data/processed_data/..._soil_location_matches.csv` |
 | 3 | **Build** the per-`mukey` soil-feature table | `build_soil_dimension.py` | `metadata/Selected_columns_dictionary.csv` + matched zips | `outputs/soil_features_dimension.csv` |
 
@@ -63,7 +63,7 @@ Consequence: one facility → one polygon → **many soil rows** (every componen
 
 ## Step 1 — Download
 
-Reads state/county from `public_data/metadata/report207appendixA_all_tables.csv`, searches
+Reads state/county from `public_data/metadata/report207appendixA_all_tables_labeled_acc.csv`, searches
 Web Soil Survey for each, and keeps every SSURGO survey-area zip returned. One source county
 can map to several survey-area packages.
 

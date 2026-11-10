@@ -2,14 +2,26 @@
 
 ## Folder Layout
 
-- `metadata/` — the source workbook `report207appendixA.xlsx` and the CSV files generated from it by `convert_excel_tables_to_csv.py` (the raw/source public dataset).
+- `metadata/` — the curated public dataset. **`report207appendixA_all_tables_labeled_acc.csv` is the single pipeline input** (all download and matching steps read it). The other CSVs and the workbook `report207appendixA.xlsx` are kept for provenance.
 - `processed_data/` — the matched result tables produced by the soil and water-quality pipelines:
   - `report207appendixA_all_tables_labeled_acc_soil_location_matches.csv` — each facility matched to its SSURGO map-unit polygon (`soil_match_mukey`, `soil_match_polygon_acres`, ...). Join `soil_match_mukey` into `Soil_data/outputs/soil_features_dimension.csv` for the soil profile.
   - `report207appendixA_all_tables_labeled_acc_wqp_location_matches.csv` — each facility matched to nearby WQP monitoring stations.
   - `report207appendixA_all_tables_labeled_acc_wqp_features.csv` — the public dataset with aggregated water-quality features **and** a `soil_match_mukey` column, so soil and water results are reachable from one table.
-- `convert_excel_tables_to_csv.py` — regenerates the `metadata/` CSVs from the workbook.
+- `convert_excel_tables_to_csv.py` — the original one-time extraction from the workbook. No longer part of the pipeline; it refuses to overwrite existing CSVs without `--force`.
 
-The main ML-ready source file is `metadata/report207appendixA_all_tables.csv`. It combines the multiple worksheet tables into one rectangular table with one shared header row. Missing source values are written as `none`. `metadata/report207appendixA_all_tables_labeled_acc.csv` adds the `ACC_X`/`ACC_Y` coordinates the matching pipelines use.
+`metadata/report207appendixA_all_tables_labeled_acc.csv` is the curated input. It is `report207appendixA_all_tables.csv` (all worksheet tables in one rectangular table; missing values written as `none`) plus manual curation that the workbook does not have:
+
+| Column | Meaning |
+| --- | --- |
+| `ACC_X`, `ACC_Y` | Plant latitude / longitude (missing values filled in manually) |
+| `verified_plant_acc` | `Yes` = plant coordinates verified, `No` = estimated |
+| `Water_ACC_X`, `Water_ACC_Y` | Latitude / longitude of the plant's source water, where known |
+| `verified_water_acc` | `Yes` = source-water coordinates verified, `No` = estimated |
+| `RAW WATER TDS OR CONDUCTIVITY` | Raw-water TDS text (missing values filled in manually) |
+| `plant_tds_mg_l` | Plant raw-water TDS as a number (mg/L) |
+| `verified_plant_tds` | `Yes` = plant TDS verified, `No` = estimated |
+
+Make corrections in this CSV, not in the workbook.
 
 ## Features
 
@@ -147,10 +159,10 @@ Blank output cells in all columns are converted to `none`.
 | Numeric values without an explicit unit | Treated as mg/L TDS because they appear in the raw-water TDS/conductivity column. |
 | Text-only values such as `depends on wells used` or `no` | Written as `none` because no numeric value can be standardized. |
 
-## Regenerating CSV Files
+## Regenerating CSV Files From The Workbook (not recommended)
 
-The converter reads the workbook from `metadata/` and writes the source CSVs back into `metadata/`. Run from the repository root:
+The metadata CSVs are now curated by hand and are the pipeline input, so do **not** regenerate them from the workbook — that would discard the manual coordinate and TDS fixes. The converter refuses to overwrite existing CSVs; `--force` overrides this:
 
 ```bash
-python public_data/convert_excel_tables_to_csv.py
+python public_data/convert_excel_tables_to_csv.py --force   # discards manual fixes
 ```

@@ -1,13 +1,56 @@
 # Brackish Water Data Hub Project
 
-Pipelines that attach **soil** (SSURGO) and **water-quality** (Water Quality Portal) features to each desalination facility in the public dataset.
+Pipelines that attach **soil** (SSURGO) and **water-quality** (Water Quality Portal) features to each desalination facility in the public dataset, plus a **RAG prompt builder** that turns a user query into a full LLM prompt (similar plants + regulation excerpts).
+
+## Quick Start — RAG Prompt
+
+Give it a query about a site and it returns the full LLM prompt, with similar reference plants and relevant regulation excerpts (40 CFR Part 143) filled in.
+
+```bash
+# One-time: build the regulation index (only rerun when documents in rag_sample_extraction/RAG_database/ change)
+python rag_sample_extraction/regulation_rag.py build
+
+# Your own query -> prompt (printed; --out FILE saves it, --json adds metadata)
+python rag_sample_extraction/prompt_builder.py build --query rag_sample_extraction/examples/query_example.json
+
+# Test on a dataset plant (its real treatment is hidden and returned as ground_truth with --json)
+python rag_sample_extraction/prompt_builder.py build --query-row 26 --json
+
+# Backend: load once, then POST queries
+python rag_sample_extraction/prompt_builder.py serve --port 8000
+curl -X POST localhost:8000/prompt -H 'Content-Type: application/json' \
+     --data @rag_sample_extraction/examples/query_example.json
+```
+
+A minimal query (copy [`examples/query_example.json`](rag_sample_extraction/examples/query_example.json) to start):
+
+```json
+{
+  "question": "How should we treat this water?",
+  "site": {
+    "purpose": "Drinking water",
+    "water_source": "Groundwater",
+    "plant_tds_mg_l": 3000,
+    "water_quality": {"tds_mg_l": 3000, "calcium_mg_l": 120, "sodium_mg_l": 800, "ph": 7.4}
+  }
+}
+```
+
+Useful options:
+- `--regulation-backend none` skips the regulations (no GPU needed).
+- `--device cuda:1` picks the GPU.
+- `--threshold 0.5` sets the reference-plant similarity cutoff.
+- To change the prompt wording, edit [`rag_sample_extraction/prompt_templates/treatment_recommendation.txt`](rag_sample_extraction/prompt_templates/treatment_recommendation.txt).
+
+The full query format and the backend API are in the [Prompt builder section](rag_sample_extraction/README.md#prompt-builder-query--full-prompt).
 
 ## Quick Start — Data Preprocessing
 
-Rerun this whenever you add new facility rows to the sample data. First put the new rows (with coordinates) into **both** source files in `public_data/metadata/`:
+Rerun this whenever you add or correct facility rows. Every step reads **one input file**:
 
-- `report207appendixA_all_tables.csv` — needs `STATE`, `COUNTY`
-- `report207appendixA_all_tables_labeled_acc.csv` — needs `ACC_X` (latitude), `ACC_Y` (longitude)
+- `public_data/metadata/report207appendixA_all_tables_labeled_acc.csv` — needs `STATE`, `COUNTY`, `ACC_X` (latitude), `ACC_Y` (longitude); optionally `RAW WATER TDS OR CONDUCTIVITY` / `plant_tds_mg_l` and the `verified_*` / `Water_ACC_*` columns
+
+Edit this CSV directly. The original Excel workbook is **not** a pipeline input (it lacks the manual coordinate/TDS fixes), and `convert_excel_tables_to_csv.py` refuses to overwrite the CSVs unless given `--force`.
 
 Then run, from the repo root:
 
@@ -43,3 +86,5 @@ The two download steps are incremental — they skip counties already fetched, s
 - Water quality: [`Water_quality_data/README.md`](Water_quality_data/README.md)
 - Soil: [`Soil_data/README.md`](Soil_data/README.md)
 - Public dataset & feature dictionary: [`public_data/README.md`](public_data/README.md)
+- RAG retrieval — similar plants (hard filters + plant-TDS / water-quality similarity) and regulation passages (embedding search, offline Qwen or OpenAI API): [`rag_sample_extraction/README.md`](rag_sample_extraction/README.md)
+- Prompt builder (query → full LLM prompt, CLI or HTTP backend): [`rag_sample_extraction/README.md#prompt-builder`](rag_sample_extraction/README.md#prompt-builder-query--full-prompt)

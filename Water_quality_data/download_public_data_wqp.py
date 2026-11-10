@@ -19,7 +19,7 @@ from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 WATER_DATA_DIR = Path(__file__).resolve().parent
-DEFAULT_INPUT = REPO_ROOT / "public_data" / "metadata" / "report207appendixA_all_tables.csv"
+DEFAULT_INPUT = REPO_ROOT / "public_data" / "metadata" / "report207appendixA_all_tables_labeled_acc.csv"
 DEFAULT_DOWNLOAD_DIR = WATER_DATA_DIR / "wqp_result_zips"
 DEFAULT_MANIFEST = WATER_DATA_DIR / "metadata" / "public_data_wqp_manifest.csv"
 DEFAULT_UNMATCHED = WATER_DATA_DIR / "metadata" / "public_data_wqp_unmatched.csv"

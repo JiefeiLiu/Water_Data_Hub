@@ -23,7 +23,7 @@ The process is four steps. Each step reads the previous step's output, so they m
 
 | # | Step | Script | Reads | Writes |
 |---|------|--------|-------|--------|
-| 1 | **Download** WQP results by state/county | `download_public_data_wqp.py` | `public_data/metadata/report207appendixA_all_tables.csv` | `wqp_result_zips/`, `metadata/public_data_wqp_manifest.csv` |
+| 1 | **Download** WQP results by state/county | `download_public_data_wqp.py` | `public_data/metadata/report207appendixA_all_tables_labeled_acc.csv` | `wqp_result_zips/`, `metadata/public_data_wqp_manifest.csv` |
 | 2 | **Match** public coordinates to WQP stations | `match_public_data_wqp_locations.py` | `metadata/..._labeled_acc.csv` + `wqp_result_zips/` | `processed_data/..._wqp_location_matches.csv` |
 | 3 | **Merge** aggregated features into the dataset | `add_public_data_wqp_features.py` | `processed_data/..._wqp_location_matches.csv` | `processed_data/..._wqp_features.csv` |
 | 4 | **Check** missing values | `print_public_data_missingness.py` | `processed_data/..._wqp_features.csv` | `outputs/public_data_wqp_feature_missingness.csv` |
@@ -53,7 +53,7 @@ python Water_quality_data/print_public_data_missingness.py \
 
 ## Step 1 — Download
 
-Reads `STATE` and `COUNTY` from `public_data/metadata/report207appendixA_all_tables.csv`. For each unique state/county it queries the WQP Result service twice, once per characteristic group, and saves a zipped CSV per query into `wqp_result_zips/<state FIPS>/`.
+Reads `STATE` and `COUNTY` from `public_data/metadata/report207appendixA_all_tables_labeled_acc.csv`. For each unique state/county it queries the WQP Result service twice, once per characteristic group, and saves a zipped CSV per query into `wqp_result_zips/<state FIPS>/`.
 
 Query settings:
 
@@ -88,7 +88,12 @@ python Water_quality_data/test_load_public_data_wqp.py
 
 ## Step 2 — Match Locations
 
-Matches each public row's coordinates (`ACC_X` = latitude, `ACC_Y` = longitude) to WQP monitoring stations within a **10 km** radius (`--max-nearest-km`).
+Matches each public row to WQP monitoring stations within a **10 km** radius (`--max-nearest-km`). The match point is chosen per row:
+
+- **Verified source-water coordinates** (`Water_ACC_X`, `Water_ACC_Y` with `verified_water_acc = Yes`) when present — water quality describes the water the plant draws, so its source location is the better match point.
+- Otherwise the **plant coordinates** (`ACC_X` = latitude, `ACC_Y` = longitude). Unverified (estimated) source-water coordinates are not used.
+
+`wqp_match_coordinate_source` records which was used (`source_water` / `plant`). `--plant-coordinates-only` reverts to always using the plant location. Candidate stations still come from the result zips of the plant's state/county, so a source-water point far outside that county would only find stations near the county edge.
 
 **Analyte-prioritized matching (default).** For each point the matcher prefers the nearest station that actually carries major-ion chemistry (the `Inorganics, Major, Metals` group: calcium, magnesium, sodium, potassium, ...) over a *closer* physical-only station that only reports pH, conductance, or temperature. If no chemistry station is in range it falls back to the nearest station of any kind, so physical coverage is never lost. Without this, points matched whichever station was physically closest — often a continuous-monitoring site with no lab chemistry — which was the single biggest cause of missing calcium/magnesium/sodium/TDS.
 
@@ -173,26 +178,41 @@ Writes one row per column: `column`, `missing_count`, `total_count`, `missing_pe
 Produced by the reproduce block above (`--aggregate-nearby`, default 30-year window):
 
 - Input rows: **86**
-- Matched rows within 10 km: **69** (63 to a major-ion-chemistry station, 6 physical-only fallback)
-- Analyte groups: **11**; WQP feature columns added: **149** (`sodium plus potassium` drops out — no data in the last 30 years)
-- Unmatched: 8 rows missing coordinates, 4 rows with nearest station >10 km, 5 rows with no candidate WQP data
+- Matched rows within 10 km: **83** (80 to a major-ion-chemistry station, 3 physical-only fallback)
+- Match point: verified source-water coordinates for **9** plants, plant coordinates for **77**
+- Analyte groups: **13**; WQP feature columns added: **175** (`iron` and `manganese` now appear via the Texas statewide data; `sodium plus potassium` has no data in the last 30 years). The per-plant stats CSV keeps its fixed 11-analyte set.
+- Unmatched: 3 rows whose nearest station is more than 10 km away (every row has coordinates and candidate data)
 
-Missing-value rates after processing. The ~23% floor is the 17 rows that cannot be matched at all (8 missing coordinates + 4 too far + 5 no candidate data), plus a little more where a matched neighborhood has no result for that analyte within the 30-year window:
+Missing-value rates after processing. The ~3.5% floor is the 3 unmatched rows; the rest is matched neighborhoods with no result for that analyte within the 30-year window:
 
 | Analyte | Kind | Missing% |
 |---|---|---|
-| pH | physical | 23.3% |
-| total dissolved solids | chemical | 24.4% |
-| specific conductance | physical | 25.6% |
-| temperature | physical | 26.7% |
-| turbidity | physical | 27.9% |
-| calcium | chemical | 29.1% |
-| magnesium | chemical | 29.1% |
-| sodium | chemical | 29.1% |
-| conductivity | physical | 57.0% |
-| salinity | physical | 62.8% |
+| pH | physical | 5.8% |
+| specific conductance | physical | 8.1% |
+| total dissolved solids | chemical | 9.3% |
+| temperature | physical | 9.3% |
+| calcium | chemical | 13.9% |
+| magnesium | chemical | 13.9% |
+| sodium | chemical | 13.9% |
+| turbidity | physical | 15.1% |
+| conductivity | physical | 40.7% |
+| salinity | physical | 51.2% |
 
-Missingness is a few points higher than with the full record because the 30-year window trims older results. Conductivity and salinity remain high because few stations measure them at all — a data-availability limit, not a pipeline gap.
+These figures follow the manual coordinate corrections in the input CSV (8 missing coordinates filled, 18 corrected) and the October 2026 completion of three downloads that had failed in June: Texas statewide (both characteristic groups) and Orange County, CA physical.
+
+---|---|---|
+| pH | physical | 13.9% |
+| total dissolved solids | chemical | 16.3% |
+| specific conductance | physical | 16.3% |
+| temperature | physical | 17.4% |
+| calcium | chemical | 17.4% |
+| magnesium | chemical | 17.4% |
+| sodium | chemical | 17.4% |
+| turbidity | physical | 22.1% |
+| conductivity | physical | 46.5% |
+| salinity | physical | 55.8% |
+
+These figures follow the manual coordinate corrections in the input CSV, which filled the 8 previously missing coordinates and moved 18 others. Conductivity and salinity remain high because few stations measure them at all — a data-availability limit, not a pipeline gap.
 
 ---
 
@@ -200,7 +220,7 @@ Missingness is a few points higher than with the full record because the 30-year
 
 When new facility rows are added to the public dataset, re-run the pipeline to attach water-quality features to them. The download step is incremental, so only new counties are fetched.
 
-1. **Update both public-data CSVs** (in `public_data/metadata/`). Step 1 reads `report207appendixA_all_tables.csv` (needs `STATE`, `COUNTY`); Steps 2–3 read `report207appendixA_all_tables_labeled_acc.csv` (needs `ACC_X` latitude and `ACC_Y` longitude). New rows must appear in both, and **must have coordinates** — rows without them can never be matched.
+1. **Update the input CSV** `public_data/metadata/report207appendixA_all_tables_labeled_acc.csv` — every step reads it. New rows need `STATE`, `COUNTY`, and **coordinates** (`ACC_X` latitude, `ACC_Y` longitude); rows without coordinates can never be matched. Do not regenerate it from the Excel workbook, which lacks the manual fixes.
 
 2. **Download only the new counties.** The registry makes this incremental:
 

@@ -22,7 +22,7 @@ from download_ssurgo import CHUNK_SIZE, quote_url_path
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_INPUT = REPO_ROOT / "public_data" / "metadata" / "report207appendixA_all_tables.csv"
+DEFAULT_INPUT = REPO_ROOT / "public_data" / "metadata" / "report207appendixA_all_tables_labeled_acc.csv"
 DEFAULT_DOWNLOAD_DIR = Path(__file__).resolve().parent / "public_data_ssurgo_zips"
 DEFAULT_MANIFEST = Path(__file__).resolve().parent / "metadata" / "public_data_ssurgo_manifest.csv"
 DEFAULT_UNMATCHED = Path(__file__).resolve().parent / "metadata" / "public_data_ssurgo_unmatched.csv"

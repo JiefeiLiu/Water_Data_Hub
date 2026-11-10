@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import re
 from pathlib import Path
 
 
@@ -23,8 +24,15 @@ FACILITY_COLUMNS = [
     "TYPE", "PURPOSE", "WATER SOURCE", "MGD MAX",
     "RAW WATER TDS OR CONDUCTIVITY", "DISPOSAL CONCENTRATE", "ACC_X", "ACC_Y",
 ]
+# Manually curated columns from the input CSV (public_data/metadata/..._labeled_acc.csv),
+# placed after their anchor column. verified_* = "Yes" (verified) / "No" (estimated).
+CURATED_AFTER = {
+    "RAW WATER TDS OR CONDUCTIVITY": ["plant_tds_mg_l", "verified_plant_tds"],
+    "ACC_Y": ["verified_plant_acc", "Water_ACC_X", "Water_ACC_Y", "verified_water_acc"],
+}
+CURATED_PASSTHROUGH = ["verified_plant_tds", "verified_plant_acc", "Water_ACC_X", "Water_ACC_Y", "verified_water_acc"]
 MATCH_COLUMNS = [
-    "wqp_match_status", "wqp_match_method", "wqp_match_distance_km",
+    "wqp_match_status", "wqp_match_method", "wqp_match_distance_km", "wqp_match_coordinate_source",
     "wqp_nearby_station_count", "wqp_feature_first_sample_date", "wqp_feature_last_sample_date",
 ]
 
@@ -43,6 +51,23 @@ ANALYTES = [
     ("wqp_turbidity_ntu", "turbidity_ntu"),
 ]
 STATS = ["median", "mean", "min", "max"]
+
+
+def parse_plant_tds(value: str) -> str:
+    """Parse the plant-reported raw-water TDS (already standardized to mg/L TDS equivalent).
+
+    Handles plain numbers, ranges ("3200-3520" -> midpoint), and commas; returns "" for
+    blank / text-only entries like "none" or "depends on wells used".
+    """
+    text = (value or "").strip().lower()
+    if not text or text in ("none", "n/a", "na", "null"):
+        return ""
+    numbers = [float(n) for n in re.findall(r"\d[\d,]*(?:\.\d+)?", text.replace(",", ""))]
+    if not numbers:
+        return ""
+    if len(numbers) >= 2:  # a range -> midpoint of the first two values
+        return f"{(numbers[0] + numbers[1]) / 2:g}"
+    return f"{numbers[0]:g}"
 
 
 def year(value: str) -> str:
@@ -65,7 +90,17 @@ def build(input_path: Path, output_path: Path) -> tuple[int, int]:
     present = {stem for stem, _ in ANALYTES if f"{stem}_median" in rows[0]}
     analytes = [(stem, label) for stem, label in ANALYTES if stem in present]
 
-    fieldnames = [*FACILITY_COLUMNS, *MATCH_COLUMNS]
+    # Curated columns sit after their anchor column. plant_tds_mg_l is always written;
+    # the verification / source-water-coordinate columns only when the input has them.
+    curated_present = [c for c in CURATED_PASSTHROUGH if c in rows[0]]
+    base_columns: list[str] = []
+    for column in FACILITY_COLUMNS:
+        base_columns.append(column)
+        for extra in CURATED_AFTER.get(column, []):
+            if extra == "plant_tds_mg_l" or extra in curated_present:
+                base_columns.append(extra)
+
+    fieldnames = [*base_columns, *MATCH_COLUMNS]
     for _, label in analytes:
         fieldnames.extend(f"{label}_{stat}" for stat in STATS)
         fieldnames.append(f"{label}_n")
@@ -77,6 +112,14 @@ def build(input_path: Path, output_path: Path) -> tuple[int, int]:
         writer.writeheader()
         for row in rows:
             out = {column: row.get(column, "") for column in FACILITY_COLUMNS + MATCH_COLUMNS}
+            # Prefer the curated plant TDS carried in from the input CSV; parse the raw text
+            # only when the input has no plant_tds_mg_l column at all.
+            if "plant_tds_mg_l" in row:
+                out["plant_tds_mg_l"] = row["plant_tds_mg_l"]
+            else:
+                out["plant_tds_mg_l"] = parse_plant_tds(row.get("RAW WATER TDS OR CONDUCTIVITY", ""))
+            for column in curated_present:
+                out[column] = row.get(column, "")
             for stem, label in analytes:
                 for stat in STATS:
                     out[f"{label}_{stat}"] = row.get(f"{stem}_{stat}", "")

@@ -678,12 +678,30 @@ def main() -> int:
         type=Path,
         help="Path to the .xlsx workbook. Defaults to the only .xlsx file beside this script.",
     )
+    parser.add_argument(
+        "--force",
+        action="store_true",
+        help="Overwrite existing CSVs. Without it, the converter refuses to run when they exist, "
+        "because the metadata CSVs (not the workbook) are the curated pipeline input.",
+    )
     args = parser.parse_args()
 
     script_dir = Path(__file__).resolve().parent
     workbook_path = args.workbook or find_default_workbook(script_dir)
     if not workbook_path.is_absolute():
         workbook_path = (Path.cwd() / workbook_path).resolve()
+
+    # The curated CSVs in metadata/ (with manual TDS/coordinate fixes) are the pipeline input;
+    # regenerating them from the workbook would silently discard those fixes.
+    combined_path = workbook_path.with_name(f"{workbook_path.stem}_all_tables.csv")
+    if combined_path.exists() and not args.force:
+        print(
+            f"Refusing to overwrite curated CSVs next to {workbook_path.name} (e.g. {combined_path.name}).\n"
+            "The metadata CSVs are the pipeline input and contain manual fixes not in the workbook.\n"
+            "Re-run with --force only if you intend to discard them.",
+            file=sys.stderr,
+        )
+        return 2
 
     output_paths = convert_workbook(workbook_path)
     if not output_paths:

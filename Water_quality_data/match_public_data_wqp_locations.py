@@ -91,6 +91,7 @@ MATCH_COLUMNS = [
     "wqp_nearby_min_distance_km",
     "wqp_nearby_station_ids",
     "wqp_nearby_result_zips",
+    "wqp_match_coordinate_source",
     "wqp_match_note",
 ]
 
@@ -167,6 +168,7 @@ class MatchResult:
     nearby_min_distance_km: str = ""
     nearby_station_ids: str = ""
     nearby_result_zips: str = ""
+    coordinate_source: str = ""  # "source_water" or "plant": which coordinates were matched
     note: str = ""
 
     def as_row(self) -> dict[str, str]:
@@ -189,6 +191,7 @@ class MatchResult:
             "wqp_nearby_min_distance_km": self.nearby_min_distance_km,
             "wqp_nearby_station_ids": self.nearby_station_ids,
             "wqp_nearby_result_zips": self.nearby_result_zips,
+            "wqp_match_coordinate_source": self.coordinate_source,
             "wqp_match_note": self.note,
         }
 
@@ -647,6 +650,25 @@ def add_result_counts(results: dict[int, MatchResult]) -> None:
             result.activity_count_at_station = str(activity_count)
 
 
+def match_coordinates(row: dict[str, str], args: argparse.Namespace) -> tuple[float | None, float | None, str]:
+    """Pick the point to match: verified source-water coordinates if present, else the plant's.
+
+    Water quality describes the water a plant draws, so when the source-water location has been
+    verified it is the better match point; unverified (estimated) ones fall back to the plant.
+    """
+    if not args.plant_coordinates_only:
+        verified = (row.get(args.water_verified_column) or "").strip().lower() in ("yes", "y", "true", "1")
+        water_lat = parse_float(row.get(args.water_lat_column, ""))
+        water_lon = parse_float(row.get(args.water_lon_column, ""))
+        if verified and water_lat is not None and water_lon is not None:
+            return water_lat, water_lon, "source_water"
+    lat = parse_float(row.get(args.lat_column, ""))
+    lon = parse_float(row.get(args.lon_column, ""))
+    if lat is None or lon is None:
+        return None, None, ""
+    return lat, lon, "plant"
+
+
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--input", type=Path, default=DEFAULT_INPUT, help="Public data CSV with coordinates")
@@ -655,6 +677,18 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--station-dir", type=Path, default=DEFAULT_STATION_DIR, help="Directory for WQP station metadata zip files")
     parser.add_argument("--lat-column", default="ACC_X", help="Latitude column in --input")
     parser.add_argument("--lon-column", default="ACC_Y", help="Longitude column in --input")
+    parser.add_argument("--water-lat-column", default="Water_ACC_X", help="Source-water latitude column in --input")
+    parser.add_argument("--water-lon-column", default="Water_ACC_Y", help="Source-water longitude column in --input")
+    parser.add_argument(
+        "--water-verified-column",
+        default="verified_water_acc",
+        help="Column flagging source-water coordinates as verified ('Yes'); only verified ones are used",
+    )
+    parser.add_argument(
+        "--plant-coordinates-only",
+        action="store_true",
+        help="Ignore source-water coordinates and always match on the plant coordinates",
+    )
     parser.add_argument("--max-nearest-km", type=float, default=10.0, help="Maximum nearest-station distance")
     parser.add_argument("--sample-media", default=None, help="Semicolon-separated WQP sample media values")
     parser.add_argument("--characteristic-types", default=None, help="Semicolon-separated WQP characteristicType values")
@@ -729,9 +763,9 @@ def main() -> int:
     groups: dict[tuple[Path, ...], list[PointRow]] = defaultdict(list)
     group_sources: dict[tuple[Path, ...], list[WqpSource]] = {}
 
+    coordinate_source: dict[int, str] = {}
     for index, row in enumerate(rows):
-        lat = parse_float(row.get(args.lat_column, ""))
-        lon = parse_float(row.get(args.lon_column, ""))
+        lat, lon, coordinate_source[index] = match_coordinates(row, args)
         if lat is None or lon is None:
             results[index] = MatchResult(
                 status="skipped",
@@ -777,6 +811,9 @@ def main() -> int:
     if not args.skip_result_counts:
         add_result_counts(results)
 
+    for index, result in results.items():
+        result.coordinate_source = coordinate_source.get(index, "")
+
     args.output.parent.mkdir(parents=True, exist_ok=True)
     with args.output.open("w", newline="", encoding="utf-8") as handle:
         writer = csv.DictWriter(handle, fieldnames=[*input_fields, *MATCH_COLUMNS])
@@ -785,6 +822,8 @@ def main() -> int:
             writer.writerow({**row, **results[index].as_row()})
 
     counts: Counter[str] = Counter(f"{result.status}:{result.method}" for result in results.values())
+    used = Counter(result.coordinate_source for result in results.values() if result.coordinate_source)
+    print(f"Coordinates matched on: {dict(used)}", flush=True)
     matched = sum(1 for result in results.values() if result.status == "matched")
     print(f"Wrote {len(rows)} rows to {args.output}", flush=True)
     print(f"Matched rows: {matched}", flush=True)
