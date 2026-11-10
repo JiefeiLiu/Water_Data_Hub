@@ -1,0 +1,31 @@
+{
+  "question": "We want to supply about 5 MGD of drinking water from a brackish well field. How should we treat it, and will the product water meet the secondary standards?",
+  "site": {
+    "name": "Example brackish groundwater site",
+    "city": "Fort Myers",
+    "state": "FL",
+    "county": "Lee",
+    "latitude": 26.64,
+    "longitude": -81.87,
+    "purpose": "Drinking water",
+    "water_source": "Groundwater",
+    "process": null,
+    "capacity_mgd": 5,
+    "concentrate_disposal": "Deep well injection",
+    "plant_tds_mg_l": 3000,
+    "water_quality": {
+      "tds_mg_l": 3000,
+      "calcium_mg_l": 120,
+      "magnesium_mg_l": {"median": 95, "min": 70, "max": 130},
+      "sodium_mg_l": 800,
+      "ph": 7.4,
+      "temperature_deg_c": 26
+    }
+  },
+  "options": {
+    "top_k_plants": 3,
+    "top_k_regulations": 3,
+    "similarity_threshold": 0.5,
+    "weak_references": "omit"
+  }
+}
