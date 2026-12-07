@@ -24,8 +24,10 @@
   },
   "options": {
     "top_k_plants": 3,
+    "top_k_pretreatment": 2,
     "top_k_regulations": 3,
     "similarity_threshold": 0.5,
+    "pretreatment_threshold": 0.5,
     "weak_references": "omit"
   }
 }

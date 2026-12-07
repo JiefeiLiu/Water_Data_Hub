@@ -22,7 +22,7 @@ curl -X POST localhost:8000/prompt -H 'Content-Type: application/json' \
      --data @rag_sample_extraction/examples/query_example.json
 ```
 
-A minimal query (copy [`examples/query_example.json`](rag_sample_extraction/examples/query_example.json) to start):
+A minimal query (copy [`examples/query_example.json`](rag_sample_extraction/examples/query_example.json) to start, or see [`examples/query_north_cape_coral.json`](rag_sample_extraction/examples/query_north_cape_coral.json) for the North Cape Coral site from the sample prompts):
 
 ```json
 {

@@ -15,6 +15,13 @@ dataset to use as positive few-shot examples in a prompt. Selection has two stag
      importance ranking can be plugged in later without code changes.
 
 The top-k most similar survivors are returned as the positive samples.
+
+There are TWO similarity scores, each picking its own reference plants:
+
+  - TREATMENT similarity (main process, recovery, concentrate): plant-reported TDS
+    (weight 0.6) + salinity/ion analytes (TDS, conductance, salinity, Ca, Mg, Na, K; 0.4).
+  - PRE-TREATMENT similarity: pH, temperature and turbidity only. These drive scaling,
+    fouling and filtration choices and can point to different plants than salinity does.
 """
 
 from __future__ import annotations
@@ -54,6 +61,13 @@ ANALYTE_FEATURES = [
     ("temperature_deg_c", "temperature_deg_c_median", False),
     ("turbidity_ntu", "turbidity_ntu_median", True),
 ]
+
+# Which analytes feed which similarity score.
+PRETREATMENT_FEATURE_NAMES = ["ph", "temperature_deg_c", "turbidity_ntu"]
+TREATMENT_FEATURE_NAMES = [name for name, _, _ in ANALYTE_FEATURES if name not in PRETREATMENT_FEATURE_NAMES]
+# A pre-treatment match needs at least this many of the 3 features shared with the query
+# (one shared feature alone is too thin to call two waters alike).
+DEFAULT_PRETREATMENT_MIN_FEATURES = 2
 
 SUMMARY_COLUMNS = [ID_COLUMN, "NAME", "STATE", "COUNTY", "TYPE", "WATER SOURCE", "PURPOSE"]
 
@@ -213,9 +227,12 @@ def build_scaler(plants: list[Plant]) -> dict[str, tuple[float, float]]:
     return scaler
 
 
-def standardized(plant: Plant, scaler: dict[str, tuple[float, float]]) -> dict[str, float]:
+def standardized(plant: Plant, scaler: dict[str, tuple[float, float]],
+                 features: list[str] | None = None) -> dict[str, float]:
     z: dict[str, float] = {}
     for name, _, log in ANALYTE_FEATURES:
+        if features is not None and name not in features:
+            continue
         value = plant.features[name]
         if value is None or name not in scaler:
             continue
@@ -241,9 +258,11 @@ def plant_tds_z(plant: Plant, tds_stats: tuple[float, float] | None) -> float | 
     return (math.log1p(plant.plant_tds) - mean) / std
 
 
-def water_quality_vector(plant: Plant, scaler: dict[str, tuple[float, float]], wastewater: bool) -> dict[str, float]:
-    """Standardized WQP analytes; empty for wastewater, whose source is not natural water."""
-    return {} if wastewater else standardized(plant, scaler)
+def water_quality_vector(plant: Plant, scaler: dict[str, tuple[float, float]], wastewater: bool,
+                         features: list[str] | None = None) -> dict[str, float]:
+    """Standardized WQP analytes (default: the treatment set); empty for wastewater, whose
+    source is not natural water, so nearby-station data does not describe it."""
+    return {} if wastewater else standardized(plant, scaler, TREATMENT_FEATURE_NAMES if features is None else features)
 
 
 @dataclass
@@ -375,6 +394,44 @@ def extract_samples(
     return top, bottom
 
 
+def extract_pretreatment_samples(
+    query: Plant,
+    plants: list[Plant],
+    scaler: dict[str, tuple[float, float]],
+    weights: dict[str, float],
+    active_filters: list[str],
+    top_k: int,
+    exclude_same_county: bool,
+    min_features: int = DEFAULT_PRETREATMENT_MIN_FEATURES,
+) -> list[Match]:
+    """Top_k plants most similar on pH, temperature and turbidity (pre-treatment references).
+
+    Same hard filters as the treatment selection; plant TDS is not used. Candidates must share
+    at least min_features of the three features with the query. Wastewater queries return none
+    (their nearby-station water quality does not describe the effluent).
+    """
+    wastewater = is_wastewater(query.filters["source"])
+    query_vec = water_quality_vector(query, scaler, wastewater, PRETREATMENT_FEATURE_NAMES)
+    if len(query_vec) < min_features:
+        return []
+    query_county = (query.row.get("STATE", ""), query.row.get("COUNTY", ""))
+    matches: list[Match] = []
+    for candidate in plants:
+        if candidate.plant_id == query.plant_id:
+            continue
+        if exclude_same_county and (candidate.row.get("STATE", ""), candidate.row.get("COUNTY", "")) == query_county:
+            continue
+        if not passes_hard_filters(query, candidate, active_filters):
+            continue
+        cand_vec = water_quality_vector(candidate, scaler, wastewater, PRETREATMENT_FEATURE_NAMES)
+        score, used = similarity(query_vec, cand_vec, weights)
+        if used < min_features:
+            continue
+        matches.append(Match(candidate=candidate, score=score, features_used=used))
+    matches.sort(key=lambda m: m.score, reverse=True)
+    return matches[:top_k]
+
+
 def match_rows(query: Plant, matches: list[Match], selection: str) -> list[dict[str, str]]:
     out: list[dict[str, str]] = []
     for rank, match in enumerate(matches, start=1):
@@ -411,6 +468,10 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--query-row", help=f"{ID_COLUMN} of the query plant (leave-one-out). Omit with --all-queries.")
     parser.add_argument("--all-queries", action="store_true", help="Run every plant as a query (leave-one-out) and write a combined table")
     parser.add_argument("--top-k", type=int, default=5, help="Number of most-similar samples to return (default 5)")
+    parser.add_argument("--pretreatment-k", type=int, default=0,
+                        help="Also return this many plants most similar on pH/temperature/turbidity (selection 'pretreatment'; default 0)")
+    parser.add_argument("--pretreatment-min-features", type=int, default=DEFAULT_PRETREATMENT_MIN_FEATURES,
+                        help=f"Shared pre-treatment features required (of 3; default {DEFAULT_PRETREATMENT_MIN_FEATURES})")
     parser.add_argument("--bottom-k", type=int, default=0, help="Number of least-similar (dissimilar) samples to also return, from the same filtered pool (default 0)")
     parser.add_argument(
         "--filters",
@@ -446,7 +507,9 @@ def main() -> int:
         raise SystemExit("--plant-tds-weight must be between 0 and 1")
     active = [] if args.filters.strip().lower() == "none" else [f.strip() for f in args.filters.split(",") if f.strip() in FILTER_FIELDS]
 
-    print(f"Loaded {len(plants)} plants; similarity over {len(scaler)} usable analytes; hard filters: {active or 'none'}", flush=True)
+    print(f"Loaded {len(plants)} plants; treatment similarity over {len(TREATMENT_FEATURE_NAMES)} analytes "
+          f"(+ plant TDS), pre-treatment similarity over {', '.join(PRETREATMENT_FEATURE_NAMES)}; "
+          f"hard filters: {active or 'none'}", flush=True)
     print(f"Analyte weights: {'equal' if args.weights is None else args.weights.name}; "
           f"plant-TDS weight {args.plant_tds_weight:g} vs water-quality {1 - args.plant_tds_weight:g} "
           f"({sum(p.plant_tds is not None for p in plants)}/{len(plants)} plants report TDS)", flush=True)
@@ -466,7 +529,10 @@ def main() -> int:
             continue
         top, bottom = extract_samples(query, plants, scaler, weights, active, args.top_k, args.bottom_k,
                                       args.exclude_same_county, tds_stats, args.plant_tds_weight)
-        records = match_rows(query, top, "top") + match_rows(query, bottom, "bottom")
+        pretreat = extract_pretreatment_samples(query, plants, scaler, weights, active, args.pretreatment_k,
+                                                args.exclude_same_county, args.pretreatment_min_features) \
+            if args.pretreatment_k > 0 else []
+        records = match_rows(query, top, "top") + match_rows(query, bottom, "bottom") + match_rows(query, pretreat, "pretreatment")
         all_records.extend(records)
         if not args.all_queries:
             print(f"\nQuery: row {query.plant_id} — {query.row.get('NAME','')} "
@@ -485,6 +551,9 @@ def main() -> int:
             if args.bottom_k > 0:
                 print(f"Least similar (bottom {args.bottom_k}) of {len(bottom)} shown:", flush=True)
                 show("bottom", match_rows(query, bottom, "bottom"))
+            if args.pretreatment_k > 0:
+                print(f"Pre-treatment references (pH / temperature / turbidity; top {args.pretreatment_k}):", flush=True)
+                show("pretreat", match_rows(query, pretreat, "pretreatment"))
 
     if args.output:
         output_path = args.output

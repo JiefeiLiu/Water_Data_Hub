@@ -17,6 +17,18 @@ Selects the most similar existing plants from the public dataset to use as **pos
 few-shot examples** for a query plant's prompt. Every plant in the dataset is an operating
 facility, so a retrieved neighbor is an implicit positive ("this water was worth processing").
 
+There are **two similarity scores**, and each one picks its own reference plants:
+
+| Score | Features | Reference plants are used for |
+|---|---|---|
+| **Treatment similarity** (sections 2a–2d) | Plant-reported TDS (weight 0.6) + 8 salinity/ion analytes: TDS, specific conductance, salinity, conductivity, Ca, Mg, Na, K (weight 0.4) | Main process, recovery, concentrate handling (`[R#]` in the prompt) |
+| **Pre-treatment similarity** (section 2e) | pH, temperature, turbidity | Pre-treatment: acid/antiscalant, filtration (`[P#]` in the prompt) |
+
+pH, temperature and turbidity drive scaling, fouling and filtration rather than salinity, so
+they can point to different plants than salinity does. Keeping them separate stops them from
+diluting the salinity match, and lets the model learn pre-treatment from plants with similar
+feed conditions.
+
 Selection has two stages: **hard filters first, then similarity.** The similarity itself
 combines two parts — one from the TDS each plant reports, one from the nearby water-quality
 data — with the plant TDS weighted higher.
@@ -61,17 +73,18 @@ measurement of the plant's actual feed water, which is why it gets the larger we
 
 ### 2b. Water-quality similarity (`sim_water_quality`)
 
-Compares the 30-year water-quality **analyte medians** from nearby monitoring stations (TDS,
-specific conductance, salinity, conductivity, Ca, Mg, Na, K, pH, temperature, turbidity). Its
-TDS feature is the water-quality median only, so TDS is not counted twice.
+Compares the 30-year water-quality **analyte medians** from nearby monitoring stations, using the
+**8 salinity/ion analytes**: TDS, specific conductance, salinity, conductivity, Ca, Mg, Na and K.
+pH, temperature and turbidity are left out here and get their own score (2e). The TDS feature is
+the water-quality median only, so TDS is not counted twice.
 
 **Step A — put analytes on a comparable scale (standardize).**
 Raw analytes are not comparable: TDS is in the hundreds–thousands while pH is ~7, so without
 scaling TDS would dominate. Two fixes:
 
 1. **Log-scale** the analytes that span orders of magnitude (TDS, conductance, salinity, the
-   ions, turbidity), so differences are read as *ratios*. pH (already logarithmic) and
-   temperature stay as-is.
+   ions, and turbidity in 2e), so differences are read as *ratios*. pH (already logarithmic)
+   and temperature stay as-is.
 2. **Z-score** each analyte across all plants: `z = (value − average) / spread`. After this,
    every analyte is centered at 0 with a spread of 1, so a "1-unit" difference means the same
    thing for TDS as for pH.
@@ -127,13 +140,30 @@ Wastewater is not natural water, so the nearby water-quality data does not descr
 wastewater query is compared on **plant TDS only**; if it reports no plant TDS, there are no
 comparable samples and nothing is returned.
 
+### 2e. Pre-treatment similarity (separate score)
+
+Uses only **pH, temperature and turbidity** (30-year near-site medians). Steps A–C are the same
+as in 2b (log-scale turbidity, z-score, Gower distance, `1 / (1 + distance)`), and plant TDS
+is not used. Rules:
+
+- **Same hard filters** as treatment (purpose, source, process): groundwater and surface water
+  need very different pre-treatment.
+- **At least 2 of the 3 features** must be shared with the query (`--pretreatment-min-features`,
+  default 2). A match on one feature alone is too thin.
+- **Wastewater queries** get no pre-treatment references, for the same reason as 2d.
+
+Scores run higher than the treatment score because there are only 3 features. Across all
+queries the best pre-treatment match is typically 0.6–0.9, and about half of all candidates
+score below 0.5. The prompt builder therefore uses a separate threshold,
+`pretreatment_threshold` (default 0.5).
+
 ### Worked example — query row 26 (North Cape Coral) vs. row 17 (Labelle WTP No. 2)
 
 | Part | Query | Candidate | Result |
 |---|---|---|---|
 | Plant TDS | 2,700 mg/L → z = 1.050 | 2,464 mg/L → z = 0.954 | `sim_plant_tds = 1 / (1 + 0.096) = 0.912` |
-| Water quality | 10 shared analytes | | `sim_water_quality = 0.634` |
-| Combined | | | `0.6 × 0.912 + 0.4 × 0.634 = 0.801` |
+| Water quality | 7 shared salinity/ion analytes | | `sim_water_quality = 0.690` |
+| Combined | | | `0.6 × 0.912 + 0.4 × 0.690 = 0.823` |
 
 ## 3. Selection
 
@@ -142,6 +172,9 @@ The **top-k** survivors by combined similarity are the selected positive samples
 same hard filters) whose water is most different from the query. These are useful as
 contrast/negative examples to offset the all-positive-label bias. The two selections never
 overlap; the bottom is ranked most-dissimilar first.
+
+`--pretreatment-k` adds the **top-x pre-treatment** matches (section 2e) as a separate selection.
+It may share plants with the treatment top-k.
 
 ## Usage
 
@@ -152,8 +185,11 @@ python rag_sample_extraction/extract_rag_samples.py --query-row 26 --top-k 5
 # Also return the 3 most dissimilar same-class plants as contrast
 python rag_sample_extraction/extract_rag_samples.py --query-row 26 --top-k 5 --bottom-k 3
 
+# Also return the 3 most similar plants on pH / temperature / turbidity (pre-treatment references)
+python rag_sample_extraction/extract_rag_samples.py --query-row 26 --top-k 5 --pretreatment-k 3
+
 # Every plant as a query -> combined table
-python rag_sample_extraction/extract_rag_samples.py --all-queries --top-k 5 --bottom-k 3
+python rag_sample_extraction/extract_rag_samples.py --all-queries --top-k 5 --bottom-k 3 --pretreatment-k 3
 
 # Change how much plant TDS counts against the water-quality profile (default 0.6)
 python rag_sample_extraction/extract_rag_samples.py --query-row 26 --plant-tds-weight 0.75
@@ -174,18 +210,24 @@ plant, built by `Water_quality_data/build_water_quality_stats_dataset.py`). It u
 
 **Output:** `outputs/rag_topk_query_<id>.csv` (single query) or
 `outputs/rag_topk_all_queries.csv` (every plant as a query). One row per selected sample:
-`query_row`, `selection` (`top` = similar, `bottom` = dissimilar), `rank`, `similarity`
-(combined), `sim_plant_tds`, `sim_water_quality`, `features_used` (shared water-quality
-analytes), the candidate's facility fields, its `plant_tds_mg_l`, and its analyte medians.
+`query_row`, `selection` (`top` = similar, `bottom` = dissimilar, `pretreatment` = similar on
+pH/temperature/turbidity), `rank`, `similarity` (the treatment score for top/bottom, the
+pre-treatment score for pretreatment rows), `sim_plant_tds`, `sim_water_quality` (both blank on
+pretreatment rows), `features_used` (shared analytes for that score), the candidate's facility fields, its `plant_tds_mg_l`, and its analyte medians.
 
 ## Current results
 
-- **Row 26 (North Cape Coral RO):** top matches are Labelle WTP No. 2 (0.80), City of Hialeah
-  RO (0.78) and Oldsmar WRF (0.74) — all Florida brackish-groundwater RO plants with plant TDS
-  of 2,000–3,400 mg/L, close to North Cape Coral's 2,700.
-- **All plants as queries:** 78 of 86 get matches (596 selected samples). Of those samples, 352
-  used both parts, 173 water quality only (plant TDS missing), and 71 plant TDS only (no
-  water-quality data, including wastewater).
+- **Row 26 (North Cape Coral RO):**
+  - Treatment: Labelle WTP No. 2 (0.82), City of Hialeah RO (0.81) and Green Meadows WTP (0.74),
+    all Florida brackish-groundwater RO plants with plant TDS of 1,900–3,400 mg/L, close to
+    North Cape Coral's 2,700.
+  - Pre-treatment: Hood Road Membrane WP (0.96), Oldsmar WRF (0.90) and City of Lake Worth RO
+    (0.82).
+- **All plants as queries (top 5 + bottom 3):** 78 of 86 get matches (596 selected samples).
+  Of those samples, 340 used both parts, 190 water quality only (plant TDS missing), and 66
+  plant TDS only (no water-quality data, including wastewater).
+- **Pre-treatment (top 3):** 70 of 86 queries get matches (210 rows, 175 on all 3 features and
+  35 on 2).
 - **No matches for 8 queries:** plants with no same-class candidate (e.g. the only seawater
   plant), wastewater plants with no plant TDS, or plants with neither plant TDS nor
   water-quality data.
@@ -303,7 +345,9 @@ The template is plain text, so you can edit the instructions without touching co
 
 Only `site` is required. For similarity, the site needs a plant TDS, water-quality values, or both.
 Every other field is optional and simply appears in the prompt when it is given.
-See [`examples/query_example.json`](examples/query_example.json).
+See [`examples/query_example.json`](examples/query_example.json), or
+[`examples/query_north_cape_coral.json`](examples/query_north_cape_coral.json) for the North Cape
+Coral site from the sample prompts, written as a user query.
 
 ```json
 {
@@ -317,8 +361,9 @@ See [`examples/query_example.json`](examples/query_example.json).
     "water_quality": {"tds_mg_l": 3000, "calcium_mg_l": 120,
                       "magnesium_mg_l": {"median": 95, "min": 70, "max": 130}}
   },
-  "options": {"top_k_plants": 3, "top_k_regulations": 3, "similarity_threshold": 0.5,
-              "weak_references": "omit", "plant_tds_weight": 0.6}
+  "options": {"top_k_plants": 3, "top_k_pretreatment": 2, "top_k_regulations": 3,
+              "similarity_threshold": 0.5, "pretreatment_threshold": 0.5,
+              "weak_references": "omit", "plant_tds_weight": 0.6, "exclude_rows": []}
 }
 ```
 
@@ -328,6 +373,9 @@ See [`examples/query_example.json`](examples/query_example.json).
   `conductivity_us_cm`, `calcium_mg_l`, `magnesium_mg_l`, `sodium_mg_l`, `potassium_mg_l`, `ph`,
   `temperature_deg_c` and `turbidity_ntu`. Each value is either a number or `{median, min, max}`.
   Unknown keys are rejected so that a typo is never silently ignored.
+- **`exclude_rows`** lists dataset rows that are never used as references. Use it when the
+  query site is already in the dataset (the North Cape Coral example sets `["26"]`), or it would
+  retrieve itself.
 - **`weak_references`** controls what happens when no plant reaches the threshold:
   - `"omit"` (default) drops the references and tells the LLM to reason from first principles.
   - `"show"` keeps them but labels them LOW SIMILARITY.
@@ -341,7 +389,13 @@ See [`examples/query_example.json`](examples/query_example.json).
 
 | Prompt section | Source |
 |---|---|
-| REFERENCE PLANTS `[R#]` | Top-k similar plants at or above the threshold. Each shows its source-water statistics and *how it is treated*: process, recovery, pressure, pre-treatment, blending, permeate TDS, post-treatment and concentrate. |
+| TREATMENT REFERENCE PLANTS `[R#]` | `top_k_plants` plants by treatment similarity (TDS + ions) at or above `similarity_threshold`. Each shows its source-water statistics and *how it is treated*: process, recovery, pressure, pre-treatment, blending, permeate TDS, post-treatment and concentrate. |
+| PRE-TREATMENT REFERENCE PLANTS `[P#]` | `top_k_pretreatment` plants by pre-treatment similarity (pH, temperature, turbidity) at or above `pretreatment_threshold`. Each shows those three values and its process, recovery, feed pressure and pre-treatment. A plant that is also an `[R#]` is marked as the same plant. |
+
+Defaults: k = `top_k_plants` = **3** treatment references and x = `top_k_pretreatment` = **2**
+pre-treatment references. A facility listed as several dataset rows (Hood Road Membrane WP has an
+NF and an RO train) fills **one** slot and is shown with all its trains. A `query_row` test on one
+of its trains also excludes the other train.
 | REGULATION EXCERPTS `[G#]` | Top-k regulation chunks from two searches. The first is a default search that names the key analytes, which ranks the § 143.3 SMCL table first. The second is the user's question. Results are merged and deduplicated. |
 | QUERY SITE | The user's site description and water quality. |
 | OUTPUT | The user's question, followed by the six requested answer sections. |
@@ -356,7 +410,7 @@ python prompt_builder.py build --query examples/query_example.json
 python prompt_builder.py build --query-row 26 --json          # blind test on a dataset plant
 python prompt_builder.py build --query-row 26 --regulation-backend none   # skip regulations (no GPU)
 # Options override the query file: --top-k-plants, --top-k-regulations, --threshold,
-#   --weak-references omit|show, --plant-tds-weight, --device cuda:1, --template FILE
+#   --top-k-pretreatment, --pretreatment-threshold, --weak-references omit|show, --plant-tds-weight, --device cuda:1, --template FILE
 
 # Backend: the model and data load once, then each request takes about 0.05 s on GPU
 python prompt_builder.py serve --host 127.0.0.1 --port 8000 --device cuda:1
@@ -379,7 +433,9 @@ result["prompt"]          # the text to send to the LLM
 - `prompt`: the finished prompt text.
 - `reference_mode`: `references`, `weak_references` or `no_references`.
 - `best_similarity`: the score of the closest plant.
-- `references`: row, name, similarity and its two components for each plant.
+- `references`: row, name, similarity and its two components for each treatment reference.
+- `pretreatment_mode`, `best_pretreatment_similarity` and `pretreatment_references`: the same
+  for the `[P#]` plants, with `features_used` and `also_treatment_reference`.
 - `regulations`: section, pages and score for each excerpt.
 - `query_site`, `options` and `warnings` (for example, a missing hard-filter field).
 - `ground_truth`: only for `query_row` queries.

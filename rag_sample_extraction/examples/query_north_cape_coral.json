@@ -1,0 +1,40 @@
+{
+  "question": "We need about 12 MGD of public drinking water from this brackish groundwater. How should we treat it, and will the product water meet the secondary drinking-water standards?",
+  "site": {
+    "name": "North Cape Coral water supply site",
+    "owner": "City of Cape Coral Utilities Department",
+    "city": "Cape Coral",
+    "state": "FL",
+    "county": "Lee",
+    "latitude": 26.696,
+    "longitude": -81.999,
+    "purpose": "Drinking water",
+    "water_source": "Groundwater",
+    "process": null,
+    "capacity_mgd": 12,
+    "concentrate_disposal": "Deep well injection",
+    "plant_tds_mg_l": 2700,
+    "water_quality": {
+      "tds_mg_l":               {"median": 318,   "min": 0.5,  "max": 281610},
+      "spec_conductance_us_cm": {"median": 605,   "min": 2,    "max": 59000},
+      "salinity_ppth":          {"median": 0.3,   "min": 0,    "max": 74.5},
+      "conductivity_us_cm":     {"median": 332.3, "min": 51.6, "max": 613},
+      "calcium_mg_l":           {"median": 83.5,  "min": 10.5, "max": 714},
+      "magnesium_mg_l":         {"median": 7.05,  "min": 1.39, "max": 1100},
+      "sodium_mg_l":            {"median": 28.95, "min": 7.2,  "max": 8820},
+      "potassium_mg_l":         {"median": 1.985, "min": 0.3,  "max": 323},
+      "ph":                     {"median": 7.77,  "min": 1.1,  "max": 10.5},
+      "temperature_deg_c":      {"median": 25.76, "min": -10.2, "max": 52.14},
+      "turbidity_ntu":          {"median": 2.2,   "min": 0.01, "max": 1398}
+    }
+  },
+  "options": {
+    "top_k_plants": 3,
+    "top_k_pretreatment": 2,
+    "top_k_regulations": 3,
+    "similarity_threshold": 0.5,
+    "pretreatment_threshold": 0.5,
+    "weak_references": "omit",
+    "exclude_rows": ["26"]
+  }
+}

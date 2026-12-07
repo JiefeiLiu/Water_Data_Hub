@@ -2,10 +2,13 @@
 """Turn a user query into a complete LLM prompt (and serve it as a backend).
 
 A query describes the site to evaluate (purpose, source water, plant TDS, water quality, ...)
-plus an optional free-text question. The builder adds two kinds of retrieved context:
+plus an optional free-text question. The builder adds three kinds of retrieved context:
 
-  - reference plants  : the most similar existing plants (extract_rag_samples.py), shown with
-                        how they treat their water, gated by a similarity threshold;
+  - treatment references    [R#]: plants most similar on plant TDS + salinity/ion analytes,
+                                  shown with how they treat their water (main process, recovery,
+                                  concentrate), gated by a similarity threshold;
+  - pre-treatment references [P#]: plants most similar on pH, temperature and turbidity,
+                                  shown with their pre-treatment;
   - regulation excerpts: the most relevant passages from RAG_database/ (regulation_rag.py).
 
 and fills them into prompt_templates/treatment_recommendation.txt.
@@ -24,8 +27,9 @@ Query JSON (every field optional except what similarity needs: plant TDS and/or 
             "capacity_mgd": 12, "concentrate_disposal": "Deep well injection",
             "plant_tds_mg_l": 2700,
             "water_quality": {"tds_mg_l": 318, "calcium_mg_l": {"median": 84, "min": 11, "max": 714}}},
-   "options": {"top_k_plants": 3, "top_k_regulations": 3, "similarity_threshold": 0.5,
-               "weak_references": "omit", "plant_tds_weight": 0.6}}
+   "options": {"top_k_plants": 3, "top_k_pretreatment": 2, "top_k_regulations": 3,
+               "similarity_threshold": 0.5, "pretreatment_threshold": 0.5,
+               "weak_references": "omit", "plant_tds_weight": 0.6, "exclude_rows": []}}
 """
 
 from __future__ import annotations
@@ -46,11 +50,14 @@ DEFAULT_TEMPLATE = HERE / "prompt_templates" / "treatment_recommendation.txt"
 DEFAULT_DETAILS = plants_rag.REPO_ROOT / "public_data" / "metadata" / "report207appendixA_all_tables_labeled_acc.csv"
 
 DEFAULT_OPTIONS = {
-    "top_k_plants": 3,
+    "top_k_plants": 3,           # treatment references [R#]
+    "top_k_pretreatment": 2,     # pre-treatment references [P#] (pH / temperature / turbidity)
     "top_k_regulations": 3,
     "similarity_threshold": 0.5,
-    "weak_references": "omit",   # below-threshold plants: "omit" (no references) or "show" (labeled)
+    "pretreatment_threshold": 0.5,
+    "weak_references": "omit",   # below-threshold plants (both kinds): "omit" (no references) or "show" (labeled)
     "plant_tds_weight": plants_rag.DEFAULT_PLANT_TDS_WEIGHT,
+    "exclude_rows": [],          # dataset rows never used as references (e.g. the site itself)
 }
 
 # (feature name used by the similarity, display label, unit)
@@ -85,6 +92,10 @@ TREATMENT_FIELDS = [
 ]
 
 TREATMENT_UNITS = {"Recovery": "%", "Feed pressure": "psi"}
+
+# What a pre-treatment reference shows: its pH / temperature / turbidity and these fields.
+PRETREATMENT_ANALYTES = plants_rag.PRETREATMENT_FEATURE_NAMES
+PRETREATMENT_FIELDS = {"Process", "Pre-treatment", "Recovery", "Feed pressure"}
 
 RULE = "═" * 72
 
@@ -172,6 +183,14 @@ class PromptBuilder:
                  regulation_model: str | None = None, device: str = "auto"):
         self.plants = plants_rag.load_plants(dataset)
         self.by_id = {p.plant_id: p for p in self.plants}
+        # Rows with the same name and coordinates are one facility with several trains (e.g. an
+        # NF and an RO train). A facility fills one reference slot and is shown with all its trains.
+        self.facility: dict[str, tuple] = {}
+        self.trains: dict[tuple, list[str]] = {}
+        for plant in self.plants:
+            key = (_val(plant.row.get("NAME")).lower(), _val(plant.row.get("ACC_X")), _val(plant.row.get("ACC_Y")))
+            self.facility[plant.plant_id] = key
+            self.trains.setdefault(key, []).append(plant.plant_id)
         self.scaler = plants_rag.build_scaler(self.plants)
         self.tds_stats = plants_rag.build_plant_tds_scaler(self.plants)
         self.weights = plants_rag.load_weights(None)
@@ -236,18 +255,62 @@ class PromptBuilder:
 
     # ----- retrieval
 
-    def _reference_plants(self, query_plant, opts: dict) -> tuple[list, str, float | None]:
-        top, _ = plants_rag.extract_samples(
-            query_plant, self.plants, self.scaler, self.weights, plants_rag.FILTER_FIELDS,
-            opts["top_k_plants"], 0, False, self.tds_stats, opts["plant_tds_weight"],
-        )
+    @staticmethod
+    def _gate(top: list, threshold: float, weak: str) -> tuple[list, str, float | None]:
+        """Keep matches at/above the threshold; otherwise fall back to labeled weak ones or none."""
         best = top[0].score if top else None
-        strong = [m for m in top if m.score >= opts["similarity_threshold"]]
+        strong = [m for m in top if m.score >= threshold]
         if strong:
             return strong, "references", best
-        if top and opts["weak_references"] == "show":
+        if top and weak == "show":
             return top, "weak_references", best
         return [], "no_references", best
+
+    def _pool(self, opts: dict, query_plant) -> list:
+        """Candidate plants: drop excluded rows, and every train of an excluded/query facility."""
+        excluded = {str(row) for row in opts["exclude_rows"]}
+        if query_plant.plant_id in self.facility:
+            excluded.add(query_plant.plant_id)
+        facilities = {self.facility[row] for row in excluded if row in self.facility}
+        return [p for p in self.plants if self.facility[p.plant_id] not in facilities]
+
+    def _one_per_facility(self, matches: list, k: int) -> list:
+        seen, out = set(), []
+        for match in matches:
+            key = self.facility[match.candidate.plant_id]
+            if key not in seen:
+                seen.add(key)
+                out.append(match)
+        return out[:k]
+
+    def _reference_plants(self, query_plant, opts: dict) -> tuple[list, str, float | None]:
+        k = opts["top_k_plants"]
+        top, _ = plants_rag.extract_samples(
+            query_plant, self._pool(opts, query_plant), self.scaler, self.weights, plants_rag.FILTER_FIELDS,
+            k + 5, 0, False, self.tds_stats, opts["plant_tds_weight"],
+        )
+        return self._gate(self._one_per_facility(top, k), opts["similarity_threshold"], opts["weak_references"])
+
+    def _pretreatment_plants(self, query_plant, opts: dict) -> tuple[list, str, float | None]:
+        k = opts["top_k_pretreatment"]
+        top = plants_rag.extract_pretreatment_samples(
+            query_plant, self._pool(opts, query_plant), self.scaler, self.weights, plants_rag.FILTER_FIELDS,
+            k + 5, False,
+        )
+        return self._gate(self._one_per_facility(top, k), opts["pretreatment_threshold"], opts["weak_references"])
+
+    def _train_lines(self, plant_id: str, header: str, fields: set[str] | None) -> list[str]:
+        """Operational fields for every train of this plant's facility (one block per train)."""
+        trains = self.trains[self.facility[plant_id]]
+        lines = [f"  {header}" + (f" ({len(trains)} trains at this facility):" if len(trains) > 1 else ":")]
+        for row in trains:
+            info = self.details.get(row, {})
+            values = [f"{name}: {_treatment_value(name, info.get(column))}" for name, column in TREATMENT_FIELDS
+                      if (fields is None or name in fields) and _val(info.get(column))]
+            text = " | ".join(values) if values else "not reported"
+            prefix = f"   {_val(info.get('TYPE')) or 'Train'} train —" if len(trains) > 1 else "   "
+            lines += _wrap(prefix, text, indent="    ")
+        return lines
 
     def _regulation_hits(self, site: dict, question: str, top_k: int) -> list[dict]:
         if self.regulations is None or top_k <= 0:
@@ -282,26 +345,56 @@ class PromptBuilder:
         wq_line = _water_quality_line(wq)
         if wq_line:
             lines += _wrap("  Source water (30-yr near-site median [min–max]):", wq_line)
-        treatment = [f"{name}: {_treatment_value(name, info.get(column))}" for name, column in TREATMENT_FIELDS
-                     if _val(info.get(column))]
-        if treatment:
-            lines.append("  HOW IT IS TREATED:")
-            lines += _wrap("   ", " | ".join(treatment), indent="    ")
-        return lines
+        return lines + self._train_lines(match.candidate.plant_id, "HOW IT IS TREATED", None)
+
+    def _render_pretreatment(self, label: str, match, low: bool, also: str | None) -> list[str]:
+        stats, info = match.candidate.row, self.details.get(match.candidate.plant_id, {})
+        place = ", ".join(x for x in (_val(info.get("CITY")), _val(stats.get("COUNTY")), _val(stats.get("STATE"))) if x)
+        tag = f"similarity {match.score:.2f} on {match.features_used}/3 features" + (" — LOW SIMILARITY" if low else "")
+        lines = [f"[{label}] {_val(stats.get('NAME'))} — {place}   | {tag}" + (f"   (same plant as [{also}])" if also else "")]
+        lines.append(f"  Source: {_val(stats.get('WATER SOURCE')).lower()}"
+                     + (f" | Raw TDS: {_val(stats.get('RAW WATER TDS OR CONDUCTIVITY'))}"
+                        if _val(stats.get("RAW WATER TDS OR CONDUCTIVITY")) else ""))
+        wq = {name: {"median": stats.get(f"{name}_median"), "min": stats.get(f"{name}_min"),
+                     "max": stats.get(f"{name}_max")} for name in PRETREATMENT_ANALYTES}
+        wq_line = _water_quality_line(wq)
+        if wq_line:
+            lines += _wrap("  Source water (30-yr near-site median [min–max]):", wq_line)
+        return lines + self._train_lines(match.candidate.plant_id, "HOW IT PRE-TREATS", PRETREATMENT_FIELDS)
+
+    def _pretreatment_section(self, matches: list, mode: str, best: float | None, threshold: float,
+                              treatment_rows: dict[str, str]) -> str:
+        if mode == "no_references":
+            best_text = f"{best:.2f}" if best is not None else "none (query lacks pH/temperature/turbidity)"
+            return "\n".join([
+                RULE, "PRE-TREATMENT REFERENCE PLANTS (similar pH, temperature, turbidity)", RULE,
+                f"No pre-treatment reference plants found (threshold {threshold:g}; best match: {best_text}).",
+                "Base the pre-treatment on the query's own pH, temperature and turbidity and say it has no",
+                "pre-treatment reference support.",
+            ])
+        low = mode == "weak_references"
+        title = (f"PRE-TREATMENT REFERENCE PLANTS — LOW SIMILARITY (below the {threshold:g} threshold)" if low else
+                 f"PRE-TREATMENT REFERENCE PLANTS ({len(matches)} most similar on pH, temperature, turbidity; "
+                 f"above {threshold:g})")
+        lines = [RULE, title, RULE]
+        for i, match in enumerate(matches, start=1):
+            lines += self._render_pretreatment(f"P{i}", match, low, treatment_rows.get(match.candidate.plant_id)) + [""]
+        return "\n".join(lines).rstrip()
 
     def _references_section(self, matches: list, mode: str, best: float | None, threshold: float) -> str:
         if mode == "no_references":
             best_text = f"{best:.2f}" if best is not None else "none (no comparable plant)"
             return "\n".join([
-                RULE, "REFERENCE PLANTS", RULE,
+                RULE, "TREATMENT REFERENCE PLANTS", RULE,
                 f"No similar reference plants found: no plant in the dataset passed the {threshold:g} similarity",
                 f"threshold for this query (best match: {best_text}). Recommend a treatment approach from first",
                 "principles and state clearly that this recommendation is NOT supported by any reference plant,",
                 "so it carries lower confidence and should be validated against site-specific data.",
             ])
         low = mode == "weak_references"
-        title = (f"REFERENCE PLANTS — LOW SIMILARITY (all below the {threshold:g} threshold; directional context only)"
-                 if low else f"REFERENCE PLANTS ({len(matches)} most similar; all above the {threshold:g} threshold)")
+        title = (f"TREATMENT REFERENCE PLANTS — LOW SIMILARITY (all below the {threshold:g} threshold; directional context only)"
+                 if low else f"TREATMENT REFERENCE PLANTS ({len(matches)} most similar on TDS and ions; all above the "
+                    f"{threshold:g} threshold)")
         lines = [RULE, title, RULE]
         for i, match in enumerate(matches, start=1):
             lines += self._render_reference(f"R{i}", match, low) + [""]
@@ -362,6 +455,8 @@ class PromptBuilder:
         unknown = sorted(set(opts) - set(DEFAULT_OPTIONS))
         if unknown:
             raise QueryError(f"unknown options {unknown}")
+        if not isinstance(opts["exclude_rows"], list):
+            raise QueryError("options.exclude_rows must be a list of dataset row ids")
         if opts["weak_references"] not in ("omit", "show"):
             raise QueryError("options.weak_references must be 'omit' or 'show'")
         question = _val(query.get("question"))
@@ -384,17 +479,27 @@ class PromptBuilder:
                 warnings.append(f"site.{key} is missing, so that hard filter is skipped")
         if not site["water_quality"] and _num(site.get("plant_tds_mg_l")) is None:
             warnings.append("no plant TDS or water quality given, so no reference plants can be compared")
+        if plants_rag.is_wastewater(plants_rag.normalize_source(_val(site.get("water_source")))):
+            warnings.append("wastewater source: no pre-treatment references (nearby water quality does not describe effluent)")
+        elif sum(name in site["water_quality"] for name in PRETREATMENT_ANALYTES) < plants_rag.DEFAULT_PRETREATMENT_MIN_FEATURES:
+            warnings.append("fewer than 2 of pH / temperature / turbidity given, so no pre-treatment references")
         if self.regulations is None:
             warnings.append("regulation retrieval is disabled")
 
         query_plant = self._query_plant(site, plant_id)
         matches, mode, best = self._reference_plants(query_plant, opts)
+        pre, pre_mode, pre_best = self._pretreatment_plants(query_plant, opts)
+        treatment_rows = {row: f"R{i}" for i, m in enumerate(matches, start=1)
+                          for row in self.trains[self.facility[m.candidate.plant_id]]}
         hits = self._regulation_hits(site, question, opts["top_k_regulations"])
 
         prompt = self.template
         for key, value in {
             "THRESHOLD": f"{opts['similarity_threshold']:g}",
+            "PRETREATMENT_THRESHOLD": f"{opts['pretreatment_threshold']:g}",
             "REFERENCES": self._references_section(matches, mode, best, opts["similarity_threshold"]),
+            "PRETREATMENT_REFERENCES": self._pretreatment_section(pre, pre_mode, pre_best,
+                                                                  opts["pretreatment_threshold"], treatment_rows),
             "REGULATIONS": self._regulations_section(hits),
             "QUERY_SITE": self._query_section(site),
             "QUESTION": f"User question: {question}\n" if question else "",
@@ -407,9 +512,20 @@ class PromptBuilder:
             "best_similarity": best,
             "references": [
                 {"label": f"R{i}", "row": m.candidate.plant_id, "name": _val(m.candidate.row.get("NAME")),
+                 "rows": self.trains[self.facility[m.candidate.plant_id]],
                  "similarity": round(m.score, 4), "sim_plant_tds": m.sim_plant_tds,
                  "sim_water_quality": m.sim_water_quality, "low_similarity": mode == "weak_references"}
                 for i, m in enumerate(matches, start=1)
+            ],
+            "pretreatment_mode": pre_mode,
+            "best_pretreatment_similarity": pre_best,
+            "pretreatment_references": [
+                {"label": f"P{i}", "row": m.candidate.plant_id, "name": _val(m.candidate.row.get("NAME")),
+                 "rows": self.trains[self.facility[m.candidate.plant_id]],
+                 "similarity": round(m.score, 4), "features_used": m.features_used,
+                 "also_treatment_reference": treatment_rows.get(m.candidate.plant_id),
+                 "low_similarity": pre_mode == "weak_references"}
+                for i, m in enumerate(pre, start=1)
             ],
             "regulations": [
                 {"label": f"G{i}", "source_file": h["source_file"], "section_id": h["section_id"],
@@ -490,7 +606,9 @@ def parse_args() -> argparse.Namespace:
             src.add_argument("--query-row", help="build a blind query from this dataset plant (testing)")
             p.add_argument("--with-process", action="store_true", help="with --query-row: reveal and filter on the process")
             p.add_argument("--top-k-plants", type=int)
+            p.add_argument("--top-k-pretreatment", type=int)
             p.add_argument("--top-k-regulations", type=int)
+            p.add_argument("--pretreatment-threshold", type=float)
             p.add_argument("--threshold", type=float, dest="similarity_threshold")
             p.add_argument("--weak-references", choices=["omit", "show"])
             p.add_argument("--plant-tds-weight", type=float)
@@ -518,7 +636,8 @@ def main() -> int:
 
     query = json.loads(args.query.read_text(encoding="utf-8")) if args.query else \
         {"query_row": args.query_row, "with_process": args.with_process}
-    overrides = {k: getattr(args, k) for k in ("top_k_plants", "top_k_regulations", "similarity_threshold",
+    overrides = {k: getattr(args, k) for k in ("top_k_plants", "top_k_pretreatment", "top_k_regulations",
+                                                "similarity_threshold", "pretreatment_threshold",
                                                 "weak_references", "plant_tds_weight") if getattr(args, k) is not None}
     if overrides:
         query["options"] = {**(query.get("options") or {}), **overrides}
