@@ -270,38 +270,22 @@ PART B — EXPLANATION. After the table, write:
 
 ## Ground truth (held out)
 
-This is how North Cape Coral RO WTP (row 26) actually treats its water. It is **not** part of the
-prompt. The "Ground truth" column maps the dataset's free text onto the same fields and options
-as Part A, so the two can be compared row by row.
+This is how North Cape Coral RO WTP (row 26) actually treats its water, from the public dataset,
+written with the same fields and options as Part A. It is **not** part of the prompt.
 
-| Field | Ground truth | Dataset text |
-|---|---|---|
-| process | Reverse osmosis | Reverse osmosis |
-| recovery_pct | 80 | 80 |
-| feed_pressure_psi | 160 | 160 |
-| pre_treatment | acid; antiscalant; cartridge filter | acid, antiscalant, cartridge filters |
-| blending | yes | yes |
-| bypass_pct | 15-25 | 15-25% bypass |
-| permeate_tds_mg_l | 100-118 | 100-118 |
-| post_treatment | degasification/decarbonation; disinfection (chlorine/hypochlorite); pH adjustment | blend, degasification, chlorine (for disinfection and residual H2S removal), caustic (pH adjustment) |
-| concentrate_disposal | Deep well injection | Deep well injection |
-| concentrate_post_treatment | neutralization | neutralize |
-| confidence | — | not scored |
+| Field | Ground truth |
+|---|---|
+| process | Reverse osmosis |
+| recovery_pct | 80 |
+| feed_pressure_psi | 160 |
+| pre_treatment | acid; antiscalant; cartridge filter |
+| blending | yes |
+| bypass_pct | 15-25 |
+| permeate_tds_mg_l | 100-118 |
+| post_treatment | degasification/decarbonation; disinfection (chlorine/hypochlorite); pH adjustment |
+| concentrate_disposal | Deep well injection |
+| concentrate_post_treatment | neutralization |
+| confidence | — |
 
 The dataset lists "blend" under post-treatment. Here it is covered by the `blending` and
 `bypass_pct` rows instead.
-
-## Scoring (per field)
-
-| Field type | Fields | Score |
-|---|---|---|
-| one of | process, concentrate_disposal | 1 if it matches exactly, else 0 |
-| one of | blending | 1 if both are `yes`, or both are not `yes`. The dataset uses `no` and `none` inconsistently, so they count as the same. |
-| number | recovery_pct | 1 if within ±5 percentage points; also report the absolute error |
-| number or range | feed_pressure_psi, permeate_tds_mg_l, bypass_pct | 1 if the predicted and true ranges overlap (a single value is a range of width 0); also report the midpoint error. bypass_pct is scored only when both say blending = yes. |
-| list | pre_treatment, post_treatment, concentrate_post_treatment | Precision, recall and F1 over the listed options (`other` items are ignored) |
-
-A field whose ground truth is missing in the dataset (`none` or blank for a numeric field) is
-skipped, not counted as wrong. Run this for every plant, building each prompt with
-`--query-row <id>` (the plant is excluded from its own references), and average each field's
-score across plants. That is the leave-one-out evaluation.
