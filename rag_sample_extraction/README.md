@@ -398,7 +398,7 @@ NF and an RO train) fills **one** slot and is shown with all its trains. A `quer
 of its trains also excludes the other train.
 | REGULATION EXCERPTS `[G#]` | Top-k regulation chunks from two searches. The first is a default search that names the key analytes, which ranks the § 143.3 SMCL table first. The second is the user's question. Results are merged and deduplicated. |
 | QUERY SITE | The user's site description and water quality. |
-| OUTPUT | The user's question, followed by the six requested answer sections. |
+| OUTPUT | The user's question, then the answer format: **Part A**, an 11-row table with a fixed type and allowed values for each field (process, recovery_pct, pre_treatment, blending, bypass_pct, ...) so answers can be scored automatically; **Part B**, a short explanation. See [`llm_water_treatment_recommendation_pretreatment_rag.md`](../llm_water_treatment_recommendation_pretreatment_rag.md) for the field options and the scoring rules. |
 
 ### Usage
 

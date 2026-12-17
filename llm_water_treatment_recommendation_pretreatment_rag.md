@@ -31,6 +31,30 @@ pre-treatment), plus 3 regulation excerpts.
 The query's water quality is row 26's 30-year near-site aggregate, standing in for values a
 user would provide.
 
+## Output format (for leave-one-out evaluation)
+
+The prompt asks for two parts:
+- **Part A, a structured table** with 11 fixed rows. Every field has a fixed type and allowed
+  values, so the answer can be parsed and scored automatically against the held-out plant.
+- **Part B, a short explanation** covering grounding, regulatory check, confidence, risks and
+  data to confirm. It is for reading only and is not scored.
+
+| Field | Type | Allowed values |
+|---|---|---|
+| process | one of | Reverse osmosis, Nanofiltration, Electrodialysis reversal, Microfiltration / reverse osmosis, Ultrafiltration / reverse osmosis, Ultrafiltration / nanofiltration, Seawater reverse osmosis, Other |
+| recovery_pct | number | integer % (0–100), single value |
+| feed_pressure_psi | number or range | integer psi, e.g. `160` or `150-180` |
+| pre_treatment | list | antiscalant, acid, cartridge filter, sand/media filter, greensand filter, microfiltration, ultrafiltration, coagulation/sedimentation, oxidation/chlorination, dechlorination, degasification/aeration, activated carbon, ion exchange, none, other |
+| blending | one of | yes, no, none |
+| bypass_pct | range or n/a | % of product water that is not permeate, e.g. `15-25` (`n/a` unless blending = yes) |
+| permeate_tds_mg_l | number or range | integer mg/L, e.g. `100-150` |
+| post_treatment | list | disinfection (chlorine/hypochlorite), chloramination, UV, pH adjustment, degasification/decarbonation, corrosion inhibitor, remineralization/stabilization, fluoride, none, other |
+| concentrate_disposal | one of | Deep well injection, Surface water discharge, Sewer discharge, Evaporation pond, Land application, Ocean outfall / brine line, Other |
+| concentrate_post_treatment | list | none, neutralization, filtration, blending with other effluent, other |
+| confidence | one of | high, medium, low (not scored; used to check calibration) |
+
+The options cover the values that occur in the public dataset. A list uses `; ` between items.
+
 ## The Prompt
 
 ```text
@@ -38,7 +62,7 @@ You are a desalination and water-treatment analyst. Recommend HOW to treat the s
 the query site to meet its stated purpose. Ground your recommendation in the reference plants and
 regulation excerpts provided: prefer choices the reference plants actually use over generic
 textbook defaults, say which reference(s) support each choice, and check the product water
-against the regulation excerpts. Do not output a fixed verdict; reason from the evidence.
+against the regulation excerpts. Reason from the evidence, not from generic defaults.
 
 Two kinds of reference plants are provided, each chosen by its own similarity:
 - TREATMENT references [R#] are most similar in salinity (plant-reported TDS) and dissolved ions
@@ -178,41 +202,106 @@ QUERY SITE (recommend how to treat this water)
 OUTPUT
 ════════════════════════════════════════════════════════════════════════
 User question: We need about 12 MGD of public drinking water from this brackish groundwater. How should we treat it, and will the product water meet the secondary drinking-water standards?
-Write:
-1. RECOMMENDED TREATMENT TRAIN: process, target recovery, pre-treatment, concentrate handling,
-   and product post-treatment — as a short ordered list.
-2. GROUNDING: for each major choice, name the reference(s) that support it: [R#] for the process,
-   recovery and concentrate, [P#] for the pre-treatment. Note where the query differs from them
-   (or say it rests on first-principles reasoning).
-3. REGULATORY CHECK: which regulation excerpts [G1, G2, ...] apply, and whether the recommended
-   product water would meet them.
-4. CONFIDENCE & REFERENCE MATCH: how well the references fit this query (use the similarity
-   scores and how alike the source waters are).
-5. RISKS & UNCERTAINTIES: scaling/fouling, salinity variability, the provenance difference
+Answer in two parts.
+
+PART A — STRUCTURED ANSWER. Output this table first, with exactly these 11 rows in this order.
+Write each Value in the format given for its row below, and use only the listed options. In the
+Basis column, cite the references that support the value ([R#], [P#], [G#]), or write
+"first principles" if none do.
+
+| Field | Value | Basis |
+|---|---|---|
+| process | | |
+| recovery_pct | | |
+| feed_pressure_psi | | |
+| pre_treatment | | |
+| blending | | |
+| bypass_pct | | |
+| permeate_tds_mg_l | | |
+| post_treatment | | |
+| concentrate_disposal | | |
+| concentrate_post_treatment | | |
+| confidence | | |
+
+Value formats ("one of" = pick exactly one; "list" = one or more, separated by "; "):
+- process (one of): Reverse osmosis | Nanofiltration | Electrodialysis reversal |
+  Microfiltration / reverse osmosis | Ultrafiltration / reverse osmosis |
+  Ultrafiltration / nanofiltration | Seawater reverse osmosis | Other: <name>
+- recovery_pct (number): one integer percent from 0 to 100, without the % sign (e.g. 80). Give a
+  single best value, not a range.
+- feed_pressure_psi (number or range): integer psi, either one value or a low-high range
+  (e.g. 160 or 150-180).
+- pre_treatment (list): antiscalant | acid | cartridge filter | sand/media filter |
+  greensand filter | microfiltration | ultrafiltration | coagulation/sedimentation |
+  oxidation/chlorination | dechlorination | degasification/aeration | activated carbon |
+  ion exchange | none | other: <name>
+- blending (one of): yes | no | none
+    yes  = permeate is blended with bypass or other water before distribution
+    no   = other water is available but permeate is not blended
+    none = blending does not apply (no other water to blend with)
+- bypass_pct (range): if blending = yes, the share of the final product water that is NOT
+  permeate, as an integer low-high range in percent (e.g. 15-25). For a fixed share, repeat the
+  number (an 80:20 permeate:bypass ratio is 20-20). If blending is no or none, write n/a.
+- permeate_tds_mg_l (number or range): integer mg/L, one value or a low-high range (e.g. 100-150).
+  If you reason in conductivity, convert with TDS ≈ 0.65 × µS/cm.
+- post_treatment (list): disinfection (chlorine/hypochlorite) | chloramination | UV |
+  pH adjustment | degasification/decarbonation | corrosion inhibitor |
+  remineralization/stabilization | fluoride | none | other: <name>
+  (Do not list blending here; it has its own rows.)
+- concentrate_disposal (one of): Deep well injection | Surface water discharge |
+  Sewer discharge | Evaporation pond | Land application | Ocean outfall / brine line |
+  Other: <name>
+- concentrate_post_treatment (list): none | neutralization | filtration |
+  blending with other effluent | other: <name>
+- confidence (one of): high | medium | low
+
+PART B — EXPLANATION. After the table, write:
+1. GROUNDING: for each major choice in the table, name the reference(s) that support it: [R#] for
+   the process, recovery and concentrate, [P#] for the pre-treatment. Note where the query differs
+   from them (or say the choice rests on first-principles reasoning).
+2. REGULATORY CHECK: which regulation excerpts [G1, G2, ...] apply, and whether the recommended
+   product water (after any blending) would meet them.
+3. CONFIDENCE & REFERENCE MATCH: why you chose the confidence level, based on the similarity scores
+   and how alike the source waters are.
+4. RISKS & UNCERTAINTIES: scaling/fouling, salinity variability, and the provenance difference
    between the user-provided values and the reference aggregates.
-6. DATA TO CONFIRM: the single most useful measurement to verify the recommendation.
+5. DATA TO CONFIRM: the single most useful measurement to verify the recommendation.
 ```
 
 ## Ground truth (held out)
 
-This is how North Cape Coral RO WTP (row 26) actually treats its water, from the public dataset.
-It is **not** part of the prompt; use it to grade the model's answer.
+This is how North Cape Coral RO WTP (row 26) actually treats its water. It is **not** part of the
+prompt. The "Ground truth" column maps the dataset's free text onto the same fields and options
+as Part A, so the two can be compared row by row.
 
-| Field | Actual |
-|---|---|
-| Process | Reverse osmosis |
-| Recovery | 80% |
-| Feed pressure | 160 psi |
-| Pre-treatment | acid, antiscalant, cartridge filters |
-| Blending | yes, 15–25% bypass |
-| Permeate TDS | 100–118 mg/L |
-| Post-treatment | blend, degasification, chlorine (disinfection and residual H2S removal), caustic (pH adjustment) |
-| Concentrate | deep well injection (neutralized) |
+| Field | Ground truth | Dataset text |
+|---|---|---|
+| process | Reverse osmosis | Reverse osmosis |
+| recovery_pct | 80 | 80 |
+| feed_pressure_psi | 160 | 160 |
+| pre_treatment | acid; antiscalant; cartridge filter | acid, antiscalant, cartridge filters |
+| blending | yes | yes |
+| bypass_pct | 15-25 | 15-25% bypass |
+| permeate_tds_mg_l | 100-118 | 100-118 |
+| post_treatment | degasification/decarbonation; disinfection (chlorine/hypochlorite); pH adjustment | blend, degasification, chlorine (for disinfection and residual H2S removal), caustic (pH adjustment) |
+| concentrate_disposal | Deep well injection | Deep well injection |
+| concentrate_post_treatment | neutralization | neutralize |
+| confidence | — | not scored |
 
-**What a good answer should get right:**
-- **Main process:** brackish-water RO at about 75–85% recovery, with deep well injection.
-  This is supported by R1–R3.
-- **Pre-treatment:** acid, antiscalant and cartridge filters. P1's RO train and P2 use exactly
-  this family; R2 (Hialeah) matches the actual plant exactly.
-- **Regulatory check:** permeate plus bypass blending must stay under the 500 mg/L TDS SMCL
-  (G1). The actual plant's permeate is 100–118 mg/L.
+The dataset lists "blend" under post-treatment. Here it is covered by the `blending` and
+`bypass_pct` rows instead.
+
+## Scoring (per field)
+
+| Field type | Fields | Score |
+|---|---|---|
+| one of | process, concentrate_disposal | 1 if it matches exactly, else 0 |
+| one of | blending | 1 if both are `yes`, or both are not `yes`. The dataset uses `no` and `none` inconsistently, so they count as the same. |
+| number | recovery_pct | 1 if within ±5 percentage points; also report the absolute error |
+| number or range | feed_pressure_psi, permeate_tds_mg_l, bypass_pct | 1 if the predicted and true ranges overlap (a single value is a range of width 0); also report the midpoint error. bypass_pct is scored only when both say blending = yes. |
+| list | pre_treatment, post_treatment, concentrate_post_treatment | Precision, recall and F1 over the listed options (`other` items are ignored) |
+
+A field whose ground truth is missing in the dataset (`none` or blank for a numeric field) is
+skipped, not counted as wrong. Run this for every plant, building each prompt with
+`--query-row <id>` (the plant is excluded from its own references), and average each field's
+score across plants. That is the leave-one-out evaluation.
